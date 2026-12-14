@@ -72,5 +72,5 @@ jobs:
           if not result.success:
               raise SystemExit(result.error)
 
-          print("Test message sent successfully")
+          print("Wechat notification test completed")
           PY
