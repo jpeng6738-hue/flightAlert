@@ -52,3 +52,25 @@ jobs:
 
       - name: Check flight prices
         run: python flight_alert.py --once --no-notify
+
+      - name: Test WeChat notification
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          from notifications import send_notification
+
+          token = os.getenv("PUSHPLUS_TOKEN")
+          if not token:
+              raise SystemExit("PUSHPLUS_TOKEN not found")
+
+          result = send_notification(
+              "加拿大机票监控测试：GitHub微信提醒连接成功！",
+              token
+          )
+          if not result.success:
+              raise SystemExit(result.error)
+
+          print("Test message sent successfully")
+          PY
