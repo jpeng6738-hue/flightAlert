@@ -1,0 +1,54 @@
+
+name: Canada Flight Price Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check-flights:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Create flight settings
+        run: |
+          cat > config.json <<'EOF'
+          {
+            "dateToGo": [
+              "20270521",
+              "20270528",
+              "20270615",
+              "20270715",
+              "20270815",
+              "20270831"
+            ],
+            "placeFrom": "SZX",
+            "placeTo": "YVR",
+            "flightWay": "Oneway",
+            "searchType": 2,
+            "grade": 1,
+            "returnDate": "",
+            "passengerList": [
+              {
+                "passengerType": "Adult",
+                "passengerCount": 1
+              }
+            ],
+            "sleepTime": 600,
+            "priceStep": 50,
+            "SCKEY": ""
+          }
+          EOF
+
+      - name: Check flight prices
+        run: python flight_alert.py --once --no-notify
