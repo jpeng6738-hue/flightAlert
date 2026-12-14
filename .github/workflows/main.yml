@@ -53,24 +53,29 @@ jobs:
       - name: Check flight prices
         run: python flight_alert.py --once --no-notify
 
-      - name: Test WeChat notification
+    
+      - name: Test Bark notification
         env:
-          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          BARK_KEY: ${{ secrets.BARK_KEY }}
         run: |
           python - <<'PY'
           import os
-          from notifications import send_notification
+          import requests
 
-          token = os.getenv("PUSHPLUS_TOKEN")
-          if not token:
-              raise SystemExit("PUSHPLUS_TOKEN not found")
-
-          result = send_notification(
-              "加拿大机票监控测试：GitHub微信提醒连接成功！",
-              token
+          key = os.environ["BARK_KEY"]
+          response = requests.post(
+              "https://api.day.app/push",
+              json={
+                  "device_key": key,
+                  "title": "加拿大机票提醒测试",
+                  "body": "GitHub 已成功连接 Bark！",
+                  "group": "加拿大机票"
+              },
+              timeout=20
           )
-          if not result.success:
-              raise SystemExit(result.error)
-
-          print("Wechat notification test completed")
+          response.raise_for_status()
+          data = response.json()
+          if data.get("code") != 200:
+              raise SystemExit("Bark notification failed")
+          print("Bark test sent")
           PY
