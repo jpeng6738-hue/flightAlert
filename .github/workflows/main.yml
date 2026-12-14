@@ -1,13 +1,20 @@
-
-name: Canada Flight Price Test
+name: Canada Cheap Flight Radar
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '17 0,6,12,18 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: canada-flight-price-radar
+  cancel-in-progress: false
 
 jobs:
   check-flights:
     runs-on: ubuntu-latest
-
     steps:
       - name: Download code
         uses: actions/checkout@v4
@@ -20,62 +27,94 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Create flight settings
-        run: |
-          cat > config.json <<'EOF'
-          {
-            "dateToGo": [
-              "20270521",
-              "20270528",
-              "20270615",
-              "20270715",
-              "20270815",
-              "20270831"
-            ],
-            "placeFrom": "SZX",
-            "placeTo": "YVR",
-            "flightWay": "Oneway",
-            "searchType": 2,
-            "grade": 1,
-            "returnDate": "",
-            "passengerList": [
-              {
-                "passengerType": "Adult",
-                "passengerCount": 1
-              }
-            ],
-            "sleepTime": 600,
-            "priceStep": 50,
-            "SCKEY": ""
-          }
-          EOF
+      - name: Restore previous alerts
+        uses: actions/cache/restore@v4
+        with:
+          path: .flight-state/alerts.json
+          key: flight-radar-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: flight-radar-
 
-      - name: Check flight prices
-        run: python flight_alert.py --once --no-notify
-
-    
-      - name: Test Bark notification
+      - name: Search flights and notify Bark
         env:
           BARK_KEY: ${{ secrets.BARK_KEY }}
         run: |
           python - <<'PY'
+          import json
           import os
+          from datetime import date, datetime, timedelta, timezone
+          from pathlib import Path
           import requests
+          from flight_api import fetch_flight_prices
 
-          key = os.environ["BARK_KEY"]
-          response = requests.post(
-              "https://api.day.app/push",
-              json={
-                  "device_key": key,
-                  "title": "加拿大机票提醒测试",
-                  "body": "GitHub 已成功连接 Bark！",
-                  "group": "加拿大机票"
-              },
-              timeout=20
-          )
-          response.raise_for_status()
-          data = response.json()
-          if data.get("code") != 200:
-              raise SystemExit("Bark notification failed")
-          print("Bark test sent")
+          limit = 3500  # 人民币，含税日历参考价
+          first = max(date(2027, 5, 21), datetime.now(timezone(timedelta(hours=8))).date())
+          last = date(2027, 8, 31)
+          state_file = Path('.flight-state/alerts.json')
+          state_file.parent.mkdir(parents=True, exist_ok=True)
+          state = json.loads(state_file.read_text()) if state_file.exists() else {}
+          dates = [(first + timedelta(days=i)).strftime('%Y%m%d')
+                   for i in range(max(0, (last - first).days + 1))]
+          matches = []
+          errors = []
+
+          for origin in ('SZX', 'CAN'):
+              for dest in ('YVR', 'YYC', 'YEG'):
+                  if not dates:
+                      continue
+                  config = {
+                      'dateToGo': dates, 'placeFrom': origin, 'placeTo': dest,
+                      'flightWay': 'Oneway', 'searchType': 2, 'grade': 1,
+                      'returnDate': '', 'passengerList': [
+                          {'passengerType': 'Adult', 'passengerCount': 1}],
+                      'sleepTime': 600, 'priceStep': 50, 'SCKEY': ''
+                  }
+                  try:
+                      result = fetch_flight_prices(config)
+                      print(f'{origin}->{dest}: {len(result.prices)} days with prices')
+                      for day, price in result.prices.items():
+                          if price > limit:
+                              continue
+                          k = f'{origin}-{dest}-{day}'
+                          previous = state.get(k)
+                          if previous is None or price <= previous - 100:
+                              matches.append((price, day, origin, dest, k))
+                  except Exception as exc:
+                      errors.append(f'{origin}->{dest}: {type(exc).__name__}: {exc}')
+                      print('ERROR:', errors[-1])
+
+          if matches:
+              matches.sort()
+              shown = matches[:8]
+              body = '\n'.join(
+                  f'{day[:4]}-{day[4:6]}-{day[6:]} {src}->{dst} ¥{price:,.0f}'
+                  for price, day, src, dst, _ in shown
+              )
+              if len(matches) > len(shown):
+                  body += f'\n另有 {len(matches)-len(shown)} 个符合价格的日期/航线'
+              body += '\n仅日历参考价；航司、中转（包括香港）、牛牛客舱资格须核实。'
+              key = os.environ.get('BARK_KEY', '').strip()
+              if not key:
+                  raise SystemExit('Missing BARK_KEY')
+              response = requests.post('https://api.day.app/push', json={
+                  'device_key': key, 'title': '加拿大低价机票提醒',
+                  'body': body, 'group': '加拿大机票'
+              }, timeout=20)
+              response.raise_for_status()
+              if response.json().get('code') != 200:
+                  raise SystemExit('Bark notification was rejected')
+              for price, day, src, dst, k in matches:
+                  state[k] = price
+              print('Bark alert sent:', len(matches), 'matching dates/routes')
+          else:
+              print('No new fares below threshold.')
+          state_file.write_text(json.dumps(state, ensure_ascii=False))
+          if errors and len(errors) == 6:
+              raise SystemExit('All six routes failed; see log for errors')
           PY
+
+      - name: Save alert history
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .flight-state/alerts.json
+          key: flight-radar-${{ github.run_id }}-${{ github.run_attempt }}
